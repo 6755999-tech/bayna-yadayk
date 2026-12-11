@@ -409,6 +409,7 @@ img, svg { display: block; }
     <a href="https://quizlet.com/user/mallaev_ru/folders/99157548?i=2eek50&amp;x=1xqY" target="_blank" rel="noopener noreferrer">Карточки mallaev_ru ↗</a>
   </footer>
 <script>window.BAYNA_PUBLIC_BASE="";window.BAYNA_INITIAL_CHAPTER=null;</script>
+<script src="progress-v2.js"></script>
 <script>
 const source = [
   [1, "Приветствие и знакомство", "التَّحِيَّةُ وَالتَّعَارُفُ", 45, `
@@ -1501,7 +1502,7 @@ function homeView(chapters, total, progress, lastChapter) {
       <p class="eyebrow">Арабский перед тобой · Том 1</p>
       <h1 id="home-title">Лексика первого тома</h1>
       <p>Выберите главу, повторите слова и проверьте себя в тесте или игре.</p>
-      <a class="btn btn-gold" href="${chapterHref(active)}">${lastChapter ? `Вернуться к главе ${active.number}` : "Начать с главы 1"} ${icon("arrow", "sm")}</a>
+      <a class="btn btn-gold" href="${resumeProgress() || chapterHref(active)}">${resumeProgress() ? "Продолжить с последнего места" : lastChapter ? `Вернуться к главе ${active.number}` : "Начать с главы 1"} ${icon("arrow", "sm")}</a>
     </div>
     <div class="hero-art">
       ${ornament}
@@ -1571,20 +1572,25 @@ function progressView(chapters, total, progress) {
   return `<section class="progress-overview">
     <p class="eyebrow">Том 1</p>
     <h1>Мой прогресс</h1>
-    <p>Результаты сохраняются в этом браузере.</p>
+    <p>${storageFailed ? "Браузер не сохраняет данные на диск. Скачайте копию перед закрытием вкладки." : "Результаты сохраняются в этом браузере."}</p>
+    ${resumeProgress() ? `<p><a class="btn" href="${resumeProgress()}">Продолжить с последнего места</a></p>` : ""}
     <div class="surface progress-summary">
       <h2>Освоено ${known} из ${total}</h2>
       ${bar(known, total, "Освоенные карточки первого тома")}
     </div>
+    ${progressTools()}
     <div class="progress-list">
       ${chapters.map((chapter) => {
         const state = progress(chapter);
         const test = state.results.test;
-        return `<a class="progress-item" href="${chapterHref(chapter)}">
+        return `<div><a class="progress-item" href="${chapterHref(chapter)}">
           <span class="chapter-no">${chapter.number}</span>
-          <span><strong>${chapter.title}</strong><small>${state.known.length} из ${chapter.words.length} освоено${state.review.length ? ` · На повторе ${state.review.length}` : ""}${test ? ` · Тест ${test.score}/${test.total}` : ""}</small></span>
+          <span><strong>${chapter.title}</strong><small>${state.known.length} из ${chapter.words.length} освоено${state.seen.length ? ` · Просмотрено ${state.seen.length}` : ""}${state.read.length ? ` · Прочитано уроков ${state.read.length}/6` : ""}${state.review.length ? ` · На повторе ${state.review.length}` : ""}${test ? ` · Тест ${test.score}/${test.total}` : ""}</small></span>
           ${icon("chevron", "sm")}
-        </a>`;
+        </a>
+        ${state.review.length ? `<details class="surface" style="padding: 0.6rem 1rem; margin-top: 0.25rem"><summary>Слова на повтор · ${state.review.length}</summary>
+          <ul>${chapter.words.filter((word) => state.review.includes(word.id)).map((word) => `<li>${text(word.ar, "ar")} · ${escape(word.ru)}</li>`).join("")}</ul>
+          <a class="btn btn-light" href="${chapterHref(chapter, "review")}">Повторить слова</a></details>` : ""}</div>`;
       }).join("")}
     </div>
   </section>`;
@@ -1617,6 +1623,7 @@ const STORAGE_KEY = "arabic-tom1-practice-v1";
 const BLITZ_TIME = 45_000;
 const letters = "АБВГ";
 const arabicKeys = Array.from("ابتثجحخدذرزسشصضطظعغفقكلمنهويءأإآؤئةى");
+let storageFailed = false;
 let saved = { lastChapter: 0, chapters: {} };
 let route;
 let run;
@@ -1624,6 +1631,7 @@ let timer;
 let transition;
 
 function readProgress() {
+  if (storageFailed) return saved;
   try {
     const state = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (state && state.chapters && typeof state.chapters === "object") saved = state;
@@ -1637,8 +1645,9 @@ function storeProgress(state) {
   saved = state;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    storageFailed = false;
   } catch {
-    // Keep the current session's progress in memory.
+    storageFailed = true; // Keep the current session's progress in memory.
   }
 }
 
@@ -1651,7 +1660,10 @@ function forChapter(chapter, state = readProgress()) {
   const last = entry.results?.test;
   const test = Number.isInteger(last?.score) && Number.isInteger(last?.total) &&
     last.score >= 0 && last.total > 0 && last.score <= last.total && last.total <= chapter.words.length ? last : null;
-  return { known, review, results: test ? { test } : {} };
+  const seen = valid(entry.seen);
+  const card = ids.has(entry.card) ? entry.card : null;
+  const read = Array.isArray(entry.read) ? [...new Set(entry.read.filter((n) => bounded(n, 1, 6)))] : [];
+  return { known, review, seen, card, read, results: test ? { test } : {} };
 }
 
 function record(chapter, answers, test = null) {
@@ -1669,7 +1681,7 @@ function record(chapter, answers, test = null) {
     }
   }
   state.chapters[chapter.number] = {
-    known: [...known], review: [...review], results: test ? { test } : entry.results,
+    ...entry, known: [...known], review: [...review], results: test ? { test } : entry.results,
   };
   storeProgress(state);
 }
@@ -1693,11 +1705,14 @@ function learnQuestion(state) {
   return choiceQuestion(route.chapter.words, state.queue[0], state.step % 2 ? "ru-ar" : "ar-ru");
 }
 
-function createRun() {
+function createRun(restart = false) {
   const { chapter, mode } = route;
   if (!mode) return null;
   const words = chapter.words;
-  if (mode === "cards") return { deck: [...words], index: 0, first: "ar", flipped: false, done: false };
+  if (mode === "cards") {
+    const card = restart ? null : forChapter(chapter).card;
+    return { deck: [...words], index: Math.max(0, words.findIndex((w) => w.id === card)), first: "ar", flipped: false, done: false };
+  }
   if (mode === "learn" || mode === "review") {
     const { known, review } = forChapter(chapter);
     const due = shuffle(words.filter((card) => review.includes(card.id)));
@@ -1727,7 +1742,9 @@ function updateRoute(focus = true) {
       storeProgress(state);
     }
   }
+  rememberPosition();
   run = createRun();
+  rememberCard();
   const mode = route.mode === "review" ? reviewMode : modes[route.mode];
   const heading = route.page === "progress" ? "Мой прогресс" : route.page === "homework" ? "Домашнее задание" : mode?.label ?? route.chapter?.title;
   document.title = heading ? `${heading} · Арабский перед тобой` : "Арабский перед тобой · Том 1";
@@ -2005,10 +2022,12 @@ function advanceFlash(delta) {
   if (index >= run.deck.length) run.done = true;
   else run.index = index;
   run.flipped = false;
+  rememberCard();
   render(run.done);
 }
 
 function markFlash(correct) {
+  rememberCard(true);
   record(route.chapter, [{ card: run.deck[run.index], correct }]);
   advanceFlash(1);
 }
@@ -2020,13 +2039,14 @@ function finishQuiz() {
   const test = route.mode === "test" ? {
     score: run.answers.filter((answer) => answer.correct).length, total: run.answers.length,
   } : null;
-  record(route.chapter, run.answers, test);
+  if (test?.total) record(route.chapter, [], test);
   render(true);
   window.scrollTo(0, 0);
 }
 
 function collectAnswer(question, correct, given, givenLang) {
   run.answers.push({ card: question.card, question, correct, given, givenLang, number: run.index + 1 });
+  record(route.chapter, [{ card: question.card, correct }]);
 }
 
 function nextQuestion() {
@@ -2048,7 +2068,6 @@ function nextQuestion() {
     run.selected = [];
     if (run.index === run.deck.length) {
       run.done = true;
-      record(route.chapter, run.answers);
     }
     render(run.done);
     return;
@@ -2116,7 +2135,10 @@ function matchTile(button) {
     run.active = current?.id === tile.id ? null : tile;
   } else {
     run.active = null;
-    if (current.id === tile.id) run.matched.add(tile.id);
+    if (current.id === tile.id) {
+      run.matched.add(tile.id);
+      record(route.chapter, [{ card: route.chapter.words.find((word) => word.id === tile.id), correct: true }]);
+    }
     else {
       run.tries += 1;
       run.wrong = [current, tile];
@@ -2132,6 +2154,7 @@ function checkBlocks() {
   if (run.selected.length !== task.tokens.length) return;
   const correct = run.selected.every((index, position) => task.tokens[position] === task.tokens[index]);
   run.answers.push({ card: task.card, correct });
+  record(route.chapter, [{ card: task.card, correct }]);
   run.feedback = { correct };
   render();
 }
@@ -2206,6 +2229,7 @@ function homeworkView(chapter, lesson) {
       ${HOMEWORK_VOLUME===2 && lesson<=4 ? `<p class="hw-excluded">Лексика пункта ${chapter.number}.${lesson} и пройденные слова.</p>` : ""}
       <ul class="hw-list" aria-label="Предложения для перевода">${sentences.map((line,i)=>`<li data-sentence="${i}" data-selected="${i===chosen}"><span class="hw-number" aria-hidden="true">${i+1}</span><span>${escape(line)}</span></li>`).join("")}</ul>
       <div class="hw-tools">
+        <button class="btn btn-outline" type="button" data-action="read-lesson" aria-pressed="${forChapter(chapter).read.includes(lesson)}">${forChapter(chapter).read.includes(lesson) ? "Прочитано ✓" : "Отметить как прочитанное"}</button>
         <button class="btn" type="button" data-action="homework-random">${icon("shuffle","sm")} Выбрать случайное</button>
         <button class="btn btn-outline" type="button" data-action="homework-copy">${icon("link","sm")} Ссылка на этот урок</button>
       </div>
@@ -2243,17 +2267,20 @@ async function copyHomework() {
 }
 
 const actions = {
+  "read-lesson": toggleReadLesson,
+  "export-progress": exportProgress,
+  "import-progress"() { document.getElementById("backup-file").click(); },
   "homework-random": pickHomework,
   "homework-copy": copyHomework,
   copy: copyLink,
-  restart() { stopTimers(); run = createRun(); render(true); window.scrollTo(0, 0); },
-  "flash-flip"() { run.flipped = !run.flipped; render(); app.querySelector(".flash").focus({ preventScroll: true }); },
+  restart() { stopTimers(); run = createRun(true); rememberCard(); render(true); window.scrollTo(0, 0); },
+  "flash-flip"() { run.flipped = !run.flipped; rememberCard(true); render(); app.querySelector(".flash").focus({ preventScroll: true }); },
   "flash-prev"() { advanceFlash(-1); },
   "flash-next"() { advanceFlash(1); },
   "flash-known"() { markFlash(true); },
   "flash-review"() { markFlash(false); },
   "flash-direction"() { run.first = run.first === "ar" ? "ru" : "ar"; run.flipped = false; render(); },
-  "flash-shuffle"() { run.deck = shuffle(run.deck); run.index = 0; run.flipped = false; render(); },
+  "flash-shuffle"() { run.deck = shuffle(run.deck); run.index = 0; run.flipped = false; rememberCard(); render(); },
   "test-start"() {
     const count = Number(app.querySelector("#test-length").value);
     run = { deck: mixedTest(route.chapter.words, count), index: 0, answers: [], done: false };
@@ -2279,6 +2306,13 @@ const actions = {
 app.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
   if (button && !button.disabled) actions[button.dataset.action]?.(button);
+});
+
+app.addEventListener("change", (event) => {
+  if (event.target.id !== "backup-file") return;
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) importProgress(file);
 });
 
 app.addEventListener("submit", (event) => {
